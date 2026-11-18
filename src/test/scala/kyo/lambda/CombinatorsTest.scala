@@ -147,6 +147,48 @@ class CombinatorsTest extends AnyFreeSpec with Matchers:
         }
     }
 
+    "evidence framing (issue #1)" - {
+
+        "tells the root it reads partial results, not the document" in {
+            val s = LambdaRLM.evidenceInstruction("What is the vault code?")
+            s should include("partial results")
+            s should include("not available")
+            s should include("Task: What is the vault code?")
+        }
+
+        "resolves 'this text' in the task to the original document" in {
+            LambdaRLM.evidenceInstruction("If this text has no code, reply empty.") should include("means the original document")
+        }
+
+        "still states a task when the caller gave no system instruction" in {
+            LambdaRLM.evidenceInstruction("") should include("Task: ")
+        }
+    }
+
+    "Search leaves (issue #2)" - {
+
+        "a chunk that did not find the answer contributes nothing" in {
+            LambdaRLM.findingText(LambdaRLM.Finding(found = false, "No vault access code appears in this log, entries 0-299 …")) shouldBe ""
+        }
+
+        "a found answer is kept, trimmed" in {
+            LambdaRLM.findingText(LambdaRLM.Finding(found = true, " 7319-ALPHA \n")) shouldBe "7319-ALPHA"
+        }
+
+        "Best picks the real answer over long non-answers once they are dropped" in {
+            val leaves = Seq(
+                LambdaRLM.Finding(found = false, "No vault access code appears in this log. " * 5),
+                LambdaRLM.Finding(found = true, "The vault access code is 7319-ALPHA."),
+                LambdaRLM.Finding(found = false, "There is no vault access code in this log. " * 5)
+            ).map(LambdaRLM.findingText)
+            LambdaRLM.combine(ComposeOp.Best, leaves) shouldBe "The vault access code is 7319-ALPHA."
+        }
+
+        "the leaf instruction asks for the found flag" in {
+            LambdaRLM.findingInstruction("Find the code.") should (include("Find the code.") and include("`found`"))
+        }
+    }
+
     "leafThreshold" - {
 
         "reserves room and converts tokens to characters" in {

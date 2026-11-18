@@ -1,8 +1,8 @@
 package rlmdemo
 
 import kyo.*
-import kyo.lambda.*
 import kyo.ai.Config
+import kyo.lambda.*
 
 /** End-to-end λ-RLM smoke run: hide one fact in a long synthetic log and ask for it.
   *
@@ -10,7 +10,8 @@ import kyo.ai.Config
   * Claude Code login; `claude` must be on PATH).
   *
   * The model's context window is capped (default 20K tokens, override with `RLM_WINDOW`) so that a ~100K-character document actually
-  * recurses: τ = (window − 8192) × 3 chars. Document size is `RLM_LINES` lines (default 1200, ~100K chars).
+  * recurses: τ = (window − 8192) × 3 chars. Document size is `RLM_LINES` lines (default 1200, ~100K chars); `RLM_QUESTION` overrides the
+  * query; `RLM_DEBUG=1` first prints each quarter's leaf result.
   */
 object Demo extends KyoApp:
 
@@ -31,10 +32,7 @@ object Demo extends KyoApp:
         }.mkString("\n")
     end document
 
-    private val question = sys.env.getOrElse(
-        "RLM_QUESTION",
-        "What is the vault access code mentioned in this log? If this text does not mention a vault access code, reply with an empty string."
-    )
+    private val question = sys.env.getOrElse("RLM_QUESTION", "What is the vault access code mentioned in this log?")
 
     private val baseConfig: Config =
         if sys.env.contains("ANTHROPIC_API_KEY") then Config.Anthropic.haiku_4_5 else Config.ClaudeCode.haiku
@@ -50,28 +48,29 @@ object Demo extends KyoApp:
             baseConfig.modelAcceptsImages
         )
 
-    /** Same shape as LambdaRLM.subM: system message + user message + gen[String] on a fresh instance. */
-    private def leaf(text: String)(using Frame): String < LLM =
-        AI.initWith(ai => ai.systemMessage(question).andThen(ai.userMessage(text)).andThen(ai.gen[String]))
-
-    private def debugLeaves(plan: PlanParams)(using Frame) =
+    /** Each quarter's partial result, from the same leaf call Φ makes for a Search task. */
+    private def debugLeaves(using Frame) =
         val quarters = Combinators.split(LongPrompt(document), 4)
         Kyo.foreachDiscard(quarters.zipWithIndex) { (c, i) =>
-            LLM.run(config)(leaf(c.value)).map { out =>
+            LLM.run(config)(LambdaRLM.leafResult(c.value, TaskType.Search, question)).map { out =>
                 Console.printLine(s"  leaf $i (${c.length} chars, has needle=${c.value.contains("7319")}): ${pprint(out)}")
             }
-        }.andThen(LLM.run(config)(leaf("7319-ALPHA"))).map(out => Console.printLine(s"  root on evidence \"7319-ALPHA\": ${pprint(out)}"))
+        }
     end debugLeaves
 
     private def pprint(s: String): String = "\"" + s.replace("\n", "\\n").take(200) + "\""
 
     run {
         for
-            _      <- Console.printLine(s"provider: ${config.provider.name} / ${config.modelName}  (context window capped at $window tokens)")
-            _      <- Console.printLine(s"document: ${document.length} chars, $lines lines, needle at line ${(lines * 0.65).toInt}")
-            plan   <- LLM.run(config)(LambdaRLM.planFor(document.length, TaskType.Search))
-            _      <- Console.printLine(s"plan (if Search): k=${plan.k} τ=${plan.tau} depth=${plan.depth} compose=${plan.compose} leaves=${plan.totalCalls - 1}")
-            _      <- if sys.env.contains("RLM_DEBUG") then debugLeaves(plan) else Kyo.unit
+            _    <- Console.printLine(s"provider: ${config.provider.name} / ${config.modelName}  (context window capped at $window tokens)")
+            _    <- Console.printLine(s"document: ${document.length} chars, $lines lines, needle at line ${(lines * 0.65).toInt}")
+            plan <- LLM.run(config)(LambdaRLM.planFor(document.length, TaskType.Search))
+            _ <- Console.printLine(
+                s"plan (if Search): k=${plan.k} τ=${plan.tau} depth=${plan.depth} compose=${plan.compose} leaves=${plan.totalCalls - 1}"
+            )
+            _      <- if sys.env.contains("RLM_DEBUG") then debugLeaves else Kyo.unit
+            task   <- LLM.run(config)(LambdaRLM.detect(document, question))
+            _      <- Console.printLine(s"detected task: $task")
             start  <- Clock.nowMonotonic
             answer <- LLM.run(config)(LambdaRLM.run[String](document, question))
             end    <- Clock.nowMonotonic
