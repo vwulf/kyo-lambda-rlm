@@ -118,7 +118,7 @@ Upstream kyo-ai (getkyo/kyo, 1.0.0-RC7) provides exactly what λ-RLM needs:
 - A fresh, reset `AI` instance per call — each leaf sees a clean context (the conditional-independence assumption of Theorem 3) and branches share no state
 - `Async.foreach` — real parallel fibers for the MAP step; kyo-ai supplies `Isolate[LLM, Async, LLM]` so `< LLM` work forks safely
 - `ai.gen[A: Schema]` — typed leaf oracle with schema enforcement
-- `ai.choose(question, options)` (Decider) — task detection as a decision, calibrated through Jev when `TYPESAFE_API_KEY` is set
+- `ai.choose(question, options)` (Decider) — task detection as a decision. `DecisionModel` picks who answers it: `Jev`/`JevPreview` (TypeSafe, calibrated, needs `TYPESAFE_API_KEY`), `Completion` (the completion model), or `Inherit` (the config's decider; kyo-ai sets Jev only in `Config.default` when the key is present)
 - `derives Schema` on `TaskType` — schema derivation for the decision
 
 ### What the Python Code Actually Is
