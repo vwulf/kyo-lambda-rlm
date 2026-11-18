@@ -31,8 +31,10 @@ object Demo extends KyoApp:
         }.mkString("\n")
     end document
 
-    private val question =
+    private val question = sys.env.getOrElse(
+        "RLM_QUESTION",
         "What is the vault access code mentioned in this log? If this text does not mention a vault access code, reply with an empty string."
+    )
 
     private val baseConfig: Config =
         if sys.env.contains("ANTHROPIC_API_KEY") then Config.Anthropic.haiku_4_5 else Config.ClaudeCode.haiku
