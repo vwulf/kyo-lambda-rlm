@@ -106,19 +106,20 @@ The paper's symbolic/neural separation is a *convention* in Python. In Kyo it is
 |-------|-------|--------|-----|
 | Symbolic combinators | "pre-verified" | convention | return type `A` (no effect) |
 | Planner | pure math | convention | `PlanParams` (pure value) |
-| Neural oracle | only at leaves | convention | return type `A < AI` (only here) |
+| Neural oracle | only at leaves | convention | return type `A < LLM` (only here) |
 
 Any accidental `AI.gen` call in a combinator would fail to compile.
 
 ### Kyo-AI Primitives That Map Directly
 
-The kyo-ai framework provides exactly what λ-RLM needs:
+Upstream kyo-ai (getkyo/kyo, 1.0.0-RC7) provides exactly what λ-RLM needs:
 
-- `AI.fresh` — each leaf call gets a clean context (matches conditional independence assumption in Theorem 3)
-- `AI.forget` — runs a sub-computation with current context but discards changes (isolates MAP branches)
-- `Kyo.collect` — parallel fibers for the MAP step (paper's "independent sub-queries")
-- `AI.gen[A: Json]` — typed leaf oracle with automatic retry and schema enforcement
-- `derives Json` on `TaskType` enum — automatic schema derivation for task detection
+- `LLM` — the effect; `AI` is a value naming one conversation, minted with `AI.init` / `AI.initWith`
+- A fresh, reset `AI` instance per call — each leaf sees a clean context (the conditional-independence assumption of Theorem 3) and branches share no state
+- `Async.foreach` — real parallel fibers for the MAP step; kyo-ai supplies `Isolate[LLM, Async, LLM]` so `< LLM` work forks safely
+- `ai.gen[A: Schema]` — typed leaf oracle with schema enforcement
+- `ai.choose(question, options)` (Decider) — task detection as a decision, calibrated through Jev when `TYPESAFE_API_KEY` is set
+- `derives Schema` on `TaskType` — schema derivation for the decision
 
 ### What the Python Code Actually Is
 
@@ -132,32 +133,32 @@ The Kyo implementation improves on all four points.
 
 ---
 
-## 6. The Design: `kyo-lambda-rlm` Module
+## 6. The Design: `kyo-lambda-rlm` Project
 
-### Module Structure
+### Project Structure
+
+A standalone sbt project (no longer a module of the old kyo-ai fork):
 
 ```
 kyo-lambda-rlm/
-  shared/src/main/scala/kyo/lambda/
+  build.sbt              — Scala 3.9.0, "io.getkyo" %% "kyo-ai" % "1.0.0-RC7"; needs JDK >= 25
+  src/main/scala/kyo/lambda/
     Combinators.scala    — Layer 1: pure symbolic combinators + types
-    LambdaRLM.scala      — Layers 2+3: planner + recursive executor
-  shared/src/test/scala/kyo/lambda/
-    LambdaRLMTest.scala  — Unit tests for combinators and theorems
+    LambdaRLM.scala      — Layers 2+3: task detection, planner, recursive executor
+  src/test/scala/kyo/lambda/
+    CombinatorsTest.scala — combinators, theorems, root combine, τ
   DESIGN.md              — This document
 ```
-
-Depends only on `kyo-ai`. No new dependencies. Added to `build.sbt` as a standard `crossProject(JVMPlatform)`.
 
 ### Key Types
 
 ```scala
 // Opaque types prevent accidental mixing of prompt and chunk
 opaque type LongPrompt = String   // the full external document
-opaque type Chunk = String        // a bounded substring (|chunk| < |prompt|)
+opaque type TextChunk = String    // a bounded substring (|chunk| < |prompt|); not `Chunk`, which kyo owns
 
 // Task taxonomy from paper Table 1 Panel B
-// derives Json → AI.gen[TaskType] works for task detection
-enum TaskType derives Json, CanEqual:
+enum TaskType derives Schema, CanEqual:
   case Search, Classify, Aggregate, Pairwise, Summarise, MultiHop
 
 // Composition operator — determines how partial results combine
@@ -166,74 +167,62 @@ enum ComposeOp derives CanEqual:
 
 // Computed before any execution (Theorem 4: k* = 2 is optimal)
 case class PlanParams(k: Int, tau: Int, depth: Int, compose: ComposeOp):
-  def totalCalls: Int = Math.pow(k, depth).toInt + 1
+  def totalCalls: Int = Math.pow(k, depth).toInt + 1   // k^d leaves + 1 typed root
 ```
+
+τ is in characters: `(contextWindowTokens − 8192) × 3`, from `AI.config.modelContextWindow`.
 
 ### The Recursive Executor
 
+Every branch has one shape: parallel MAP of `phiStr` over the SPLIT chunks, a symbolic combine, then one typed root call.
+
 ```scala
-// Equation 4 from the paper, as named recursion (safe: depth = ⌈log_2(n/τ)⌉)
-private def phi[A: Json](p: LongPrompt, params: PlanParams, si: String)(using Frame): A < AI =
-  if p.length <= params.tau then
-    subM[A](p, si)                          // base case: ONLY AI.gen call site
-  else
-    val chunks = split(p, params.k)
-    params.compose match
-      case ComposeOp.Synth =>
-        for
-          parts   <- Kyo.collect(chunks.map(c => AI.forget(phiStr(LongPrompt(c.value), params, si))))
-          evidence = reduce(params.compose, parts)
-          result  <- subM[A](LongPrompt(evidence), si)
-        yield result
-      case ComposeOp.Cross =>
-        for
-          labels  <- Kyo.collect(chunks.map(c => AI.forget(subM[String](LongPrompt(c.value), si))))
-          pairs    = cross(labels, labels).filterNot { case (a,b) => a == b }.map { case (a,b) => s"($a | $b)" }
-          result  <- subM[A](LongPrompt(pairs.mkString("\n")), si)
-        yield result
-      case _ =>
-        for results <- Kyo.collect(chunks.map(c => AI.forget(phi[A](LongPrompt(c.value), params, si))))
-        yield results.head
+def phi[A: Schema](p, params, si): A < (LLM & Async) =
+  if p.length <= params.tau then subM[A](p, si)                 // leaf
+  else mapChunks(p, params, si).map { parts =>
+    val evidence = combine(params.compose, parts)                // REDUCE, or CROSS over distinct labels
+    if evidence.length > params.tau && evidence.length < p.length then phi[A](LongPrompt(evidence), params, si)
+    else subM[A](LongPrompt(evidence), si)                       // the "+1" typed call
+  }
+
+def phiStr(p, params, si): String < (LLM & Async) =             // below the root: String partials
+  if p.length <= params.tau then subM[String](p, si)
+  else mapChunks(p, params, si).map { parts =>
+    val combined = reduce(params.compose, parts)                 // symbolic; CROSS waits for the root
+    if params.compose == Synth && combined.length <= params.tau then subM[String](LongPrompt(combined), si)
+    else combined
+  }
+
+def mapChunks(p, params, si) = Async.foreach(split(p, params.k))(c => phiStr(LongPrompt(c.value), params, si))
+
+def subM[A: Schema](p, si): A < LLM =                           // the only generation site
+  oneShot(ai => systemMessage(si) andThen ai.userMessage(p.value) andThen ai.gen[A])
 ```
+
+Calls: 1 (detection) + k^d (leaves) + 1 (root), plus one per internal node for Synth.
 
 ### Public API
 
 ```scala
-// Full pipeline: detect task (1 LLM call) → plan → execute
-def run[A: Json](prompt: String, systemInstruction: String = "")(using Frame): A < AI
-
-// Skip task detection when task type is known statically (saves 1 call)
-def runWithTask[A: Json](prompt: String, taskType: TaskType, si: String = "")(using Frame): A < AI
-
-// Inspect plan without executing (cost estimation)
-def planFor(promptLen: Int, taskType: TaskType)(using Frame): PlanParams < AI
+def run[A: Schema](prompt: String, systemInstruction: String = "")(using Frame): A < (LLM & Async)
+def runWithTask[A: Schema](prompt: String, taskType: TaskType, systemInstruction: String = "")(using Frame): A < (LLM & Async)
+def planFor(promptLen: Int, taskType: TaskType)(using Frame): PlanParams < LLM
 ```
 
 ### Usage Example
 
 ```scala
-// Summarise a long document
-AI.run(
-  LambdaRLM.run[String](
-    longDocument,
-    systemInstruction = "Summarise the main argument in 3 bullet points."
-  )
+// LLM.run discharges LLM, leaving Async & Abort[AIGenException]
+LLM.run(
+  LambdaRLM.run[String](longDocument, systemInstruction = "Summarise the main argument in 3 bullet points.")
 )
 
-// With known task type (no detection overhead)
-AI.run(Config.Anthropic.sonnet_4_5)(
-  LambdaRLM.runWithTask[String](
-    corpus,
-    TaskType.Search,
-    "Find all mentions of the defendant's alibi."
-  )
-)
+// Known task type (no detection call), explicit config
+LLM.run(config)(LambdaRLM.runWithTask[String](corpus, TaskType.Search, "Find all mentions of the defendant's alibi."))
 
-// Check cost before running
-val params: PlanParams = AI.run(LambdaRLM.planFor(corpus.length, TaskType.Aggregate))
-println(s"Will make ${params.totalCalls} LLM calls, max depth ${params.depth}")
+// Cost before running
+LLM.run(LambdaRLM.planFor(corpus.length, TaskType.Aggregate))
 ```
-
 
 ---
 
@@ -252,10 +241,10 @@ Layer 3: λ-RLM control structure
          → Y-combinator provides traced feedback (fix = trace)
          → PROVEN: termination (Theorem 1), cost (Theorem 2), accuracy (Theorem 3)
 
-Layer 2: kyo-ai AI effect
-         → Var[Context] & Async
+Layer 2: kyo-ai LLM effect
+         → ArrowEffect over per-instance conversation state; AI values name conversations
          → Skills as natural transformations between functor categories
-         → AI.forget / AI.fresh give isolation (coherence conditions)
+         → fresh instances / AI.forget / AI.fresh give isolation (coherence conditions)
 
 Layer 1: Transformer internals (Funcformer)
          → Applicative functor morphisms
@@ -276,14 +265,15 @@ The key insight connecting all layers: **restricting morphisms to size-decreasin
 ## 8. What Remains Open (For Tomorrow)
 
 ### Immediate (code)
-1. **Compilation fix**: Two errors remain in `LambdaRLM.scala` after the `phiStr` and `subM` methods were not yet appended when the session ended. The pattern is `for ... yield` throughout, matching Kyo's effect-composition idiom.
-2. **`AI.forget` return type**: `AI.forget[A, S](v: A < (S & AI)): A < (S & AI)` — the `Kyo.collect` over `AI.forget(phi[A](...))` branches needs type annotation to help the Scala 3 inferencer.
-3. **`results.head` strategy**: The default/Best/Classify case returns only the first branch result. A proper `reduce(params.compose, results.map(Json.encode))` followed by `subM[A]` for re-parsing would be more correct for non-trivial A types.
+The fork-era items (missing `phiStr`/`subM`, `Kyo.collect` misuse, `results.head` dropping branches) are resolved in the upstream port.
+1. **Live run**: exercise `run` end to end against a real provider (needs an API key) and check the call count against Theorem 1.
+2. **τ calibration**: `charsPerToken = 3` and `reservedTokens = 8192` are conservative guesses; measure with the provider's tokenizer.
+3. **Test double**: upstream's `TestCompletionServer` is test-only and unpublished; a small local fake would let `phi` be tested without a network.
 
 ### Design extensions
 4. **Agent-based λ-RLM**: Wrap `LambdaRLM.run` in `Agent.run` for persistent long-document processing with stateful context between calls.
 5. **Ellara integration**: Morphological decomposition chains in Kannada (verb root → verbal noun → nominalized → dative) map directly onto the Tree applicative from the Funcformer paper — the `TaskType.MultiHop` path handles this naturally.
-6. **Cost metering**: Thread `Meter` through the recursive executor to accumulate token costs across the `k^d` leaf calls. Kyo's `Var` effect would do this cleanly.
+6. **Cost metering**: accumulate token spend across the `k^d` leaf calls — upstream's `Observe` / `AIStats` may already cover this, so check before building it.
 7. **Custom compose operators**: Allow callers to provide `(IndexedSeq[A]) => A` as the reduce function, removing the `String` intermediate for structured result types.
 
 ---
@@ -321,13 +311,13 @@ The key insight connecting all layers: **restricting morphisms to size-decreasin
 ### Code
 
 - **kyo-ai**: https://github.com/getkyo/kyo (kyo-ai module)  
-  Key files: `AI.scala`, `Agent.scala`, `Prompt.scala`, `Tool.scala`, `Thought.scala`, `Config.scala`
+  Key files: `AI.scala`, `LLM.scala`, `Decider.scala`, `Agent.scala`, `Tool.scala`, `ai/Config.scala`
 
-- **kyo-lambda-rlm** (this work):  
-  `/Users/vishwas/code/kyo/kyo-ai/kyo-lambda-rlm/`
+- **kyo-lambda-rlm** (this work): standalone project at  
+  `/Users/vishwas/code/kyo/kyo-lambda-rlm/` (ported from the retired vwulf/kyo-ai fork, commit ebd5324)
 
 ### Background (Kyo effect system)
 
 - **Kyo documentation**: https://getkyo.io  
-- Relevant effect primitives: `Var[Context]`, `Async`, `AI.fresh`, `AI.forget`, `Kyo.collect`, `derives Json`
-- Migration context: kyo-ai migrated from kyo-sttp to kyo-http (commit e49166d); documented in `session-context.txt`
+- Relevant effect primitives: `LLM`, `AI.initWith`, `Async.foreach`, `Decider` (`choose`), `derives Schema`
+- Release notes: https://github.com/getkyo/kyo/releases/tag/v1.0.0-RC7
