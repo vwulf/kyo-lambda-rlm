@@ -38,10 +38,21 @@ object LambdaRLM:
     ): A < (LLM & Async) =
         val p = LongPrompt(prompt)
         planFor(p.length, taskType).map(params => phi[A](p, params, systemInstruction))
+    end runWithTask
+
+    /** The TaskType `run` would detect for this prompt: one Decider choice over a 500-char preview. */
+    def detect(prompt: String, systemInstruction: String = "")(using Frame): TaskType < LLM =
+        detectTask(LongPrompt(prompt), systemInstruction)
 
     /** The PlanParams this prompt length would run with, without executing anything. */
     def planFor(promptLen: Int, taskType: TaskType)(using Frame): PlanParams < LLM =
         AI.config.map(config => plan(promptLen, leafThreshold(config.modelContextWindow), taskType))
+
+    /** One leaf call on `chunk` as Φ makes it for `taskType`, returning the partial result Φ would combine ("" for a Search chunk without
+      * the answer). For inspecting a run, not needed to use one.
+      */
+    def leafResult(chunk: String, taskType: TaskType, systemInstruction: String = "")(using Frame): String < LLM =
+        leaf(LongPrompt(chunk), TaskType.composeOp(taskType), systemInstruction, Input.Source)
 
     /** τ in characters for a context window of `contextWindowTokens`. */
     def leafThreshold(contextWindowTokens: Int): Int =
@@ -71,19 +82,24 @@ object LambdaRLM:
 
     /** Recursive executor Φ — the fixed point of the λ-RLM combinator.
       *
-      * Every branch has the same shape: MAP `phiStr` over the SPLIT chunks (in parallel), combine the partial results symbolically (REDUCE, or
-      * CROSS for pairwise tasks), then make one typed call at the root.
+      * Every branch has the same shape: MAP `phiStr` over the SPLIT chunks (in parallel), combine the partial results symbolically (REDUCE,
+      * or CROSS for pairwise tasks), then make one typed call at the root.
+      *
+      * `src` says what `p` is: the caller's document, or partial results combined from it. Every call that reads combined results is told
+      * so (see [[evidenceInstruction]]); otherwise the model judges the bare results against the original question and discards them.
       *
       * Termination (Theorem 1): rank r(P) = ⌈log_k(|P|/τ)⌉. SPLIT yields chunks of size ⌈|P|/k⌉ < |P| (k ≥ 2), strictly decreasing rank.
       */
-    private[lambda] def phi[A: Schema](p: LongPrompt, params: PlanParams, si: String)(using Frame): A < (LLM & Async) =
-        if p.length <= params.tau then subM[A](p, si)
+    private[lambda] def phi[A: Schema](p: LongPrompt, params: PlanParams, si: String, src: Input = Input.Source)(using
+        Frame
+    ): A < (LLM & Async) =
+        if p.length <= params.tau then subM[A](p, si, src)
         else
-            mapChunks(p, params, si).map { parts =>
+            mapChunks(p, params, si, src).map { parts =>
                 val evidence = combine(params.compose, parts)
                 // The combined evidence normally fits; if it does not, recurse only while the input strictly shrinks (keeps Theorem 1).
-                if evidence.length > params.tau && evidence.length < p.length then phi[A](LongPrompt(evidence), params, si)
-                else subM[A](LongPrompt(evidence), si)
+                if evidence.length > params.tau && evidence.length < p.length then phi[A](LongPrompt(evidence), params, si, Input.Evidence)
+                else subM[A](LongPrompt(evidence), si, Input.Evidence)
             }
 
     /** Φ specialised to String partial results, used below the root.
@@ -91,22 +107,23 @@ object LambdaRLM:
       * Symbolic ops (Concat, Merge, Best, Cross) reduce with no neural cost (C_⊕ = 0, Theorem 2). Synth spends one neural call per internal
       * node, and only when the combined evidence fits the leaf threshold; otherwise it passes the concatenation up.
       */
-    private[lambda] def phiStr(p: LongPrompt, params: PlanParams, si: String)(using Frame): String < (LLM & Async) =
-        if p.length <= params.tau then subM[String](p, si)
+    private[lambda] def phiStr(p: LongPrompt, params: PlanParams, si: String, src: Input)(using Frame): String < (LLM & Async) =
+        if p.length <= params.tau then leaf(p, params.compose, si, src)
         else
-            mapChunks(p, params, si).map { parts =>
+            mapChunks(p, params, si, src).map { parts =>
                 // Below the root everything stays symbolic: CROSS waits for the root, so its labels are only concatenated here.
                 val combined = reduce(params.compose, parts.toIndexedSeq)
-                if params.compose == ComposeOp.Synth && combined.length <= params.tau then subM[String](LongPrompt(combined), si)
+                if params.compose == ComposeOp.Synth && combined.length <= params.tau then
+                    subM[String](LongPrompt(combined), si, Input.Evidence)
                 else combined
             }
 
     /** MAP: Φ over each SPLIT chunk, as parallel fibers. */
-    private def mapChunks(p: LongPrompt, params: PlanParams, si: String)(using Frame): Chunk[String] < (LLM & Async) =
-        Async.foreach(split(p, params.k))(c => phiStr(LongPrompt(c.value), params, si))
+    private def mapChunks(p: LongPrompt, params: PlanParams, si: String, src: Input)(using Frame): Chunk[String] < (LLM & Async) =
+        Async.foreach(split(p, params.k))(c => phiStr(LongPrompt(c.value), params, si, src))
 
-    /** Root-level symbolic combination. Pairwise tasks split the partial results back into labels and pair the distinct ones (CROSS);
-      * every other op is REDUCE.
+    /** Root-level symbolic combination. Pairwise tasks split the partial results back into labels and pair the distinct ones (CROSS); every
+      * other op is REDUCE.
       */
     private[lambda] def combine(op: ComposeOp, parts: Seq[String]): String =
         op match
@@ -123,12 +140,61 @@ object LambdaRLM:
     // Leaf: sub_M — the only generation site
     // =========================================================================
 
+    /** What a neural call is reading: a slice of the caller's document, or partial results combined from it. */
+    private[lambda] enum Input derives CanEqual:
+        case Source, Evidence
+
+    /** A Search leaf's answer. `found = false` marks a chunk without the answer, so Best can drop it by a flag instead of guessing from
+      * length: a chunk that lacks the answer tends to say so at length, and longest-wins would pick that over the real answer.
+      */
+    case class Finding(found: Boolean, answer: String) derives Schema
+
+    /** One leaf of Φ, as a partial-result string. Search leaves answer with a [[Finding]]; a non-answer becomes "", which Best skips. */
+    private[lambda] def leaf(p: LongPrompt, op: ComposeOp, si: String, src: Input)(using Frame): String < LLM =
+        if op == ComposeOp.Best then subM[Finding](p, findingInstruction(si), src).map(findingText)
+        else subM[String](p, si, src)
+
+    /** The partial result a Finding contributes: its answer when found, otherwise nothing. */
+    private[lambda] def findingText(f: Finding): String =
+        if f.found then f.answer.trim else ""
+
+    private[lambda] def findingInstruction(si: String): String =
+        val task = if si.nonEmpty then si else "Answer the question asked in the text."
+        s"""$task
+           |
+           |Set `found` to true only if this text contains the answer, and put the answer in `answer`.
+           |If it does not, set `found` to false and leave `answer` empty.""".stripMargin
+    end findingInstruction
+
+    /** The system message for a call that reads combined partial results instead of the document.
+      *
+      * Without it the model judges the results against the original question as if they were the source, and a bare answer like
+      * "7319-ALPHA" "does not mention" what was asked (issue #1).
+      */
+    private[lambda] def evidenceInstruction(si: String): String =
+        val task = if si.nonEmpty then si else "Answer the question the partial results were extracted for."
+        s"""You are combining partial results. A long document was split into consecutive chunks, each chunk was read
+           |independently for the task below, and the input you receive holds what those readings produced (blank results
+           |and chunks that found nothing are omitted). The original document is not available to you.
+           |
+           |Treat the partial results as reliable findings from the document. Answer the task using them; do not reject
+           |them because they lack surrounding context. Wherever the task says "this text", "this log", "the document" or
+           |similar, it means the original document, not the partial results: if a partial result answers the task, the
+           |document contains that answer.
+           |
+           |Task: $task""".stripMargin
+    end evidenceInstruction
+
     /** sub_M: one bounded generation on a fresh instance. */
-    private[lambda] def subM[A: Schema](p: LongPrompt, si: String)(using Frame): A < LLM =
+    private[lambda] def subM[A: Schema](p: LongPrompt, si: String, src: Input = Input.Source)(using Frame): A < LLM =
+        val system = src match
+            case Input.Source   => si
+            case Input.Evidence => evidenceInstruction(si)
         oneShot { ai =>
-            val instruct = if si.nonEmpty then ai.systemMessage(si) else Kyo.unit
+            val instruct = if system.nonEmpty then ai.systemMessage(system) else Kyo.unit
             instruct.andThen(ai.userMessage(p.value)).andThen(ai.gen[A])
         }
+    end subM
 
     /** Run `f` on a fresh AI instance and discard its conversation afterwards, as `AI.gen` does for one-shots. */
     private def oneShot[A](f: AI => A < LLM)(using Frame): A < LLM =

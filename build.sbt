@@ -28,5 +28,6 @@ lazy val root = project
             "io.getkyo"     %% "kyo-ai"    % kyoVersion,
             "org.scalatest" %% "scalatest" % scalaTestVersion % Test
         ),
-        Test / fork := true
+        Test / fork := true,
+        Compile / run / fork := true
     )
