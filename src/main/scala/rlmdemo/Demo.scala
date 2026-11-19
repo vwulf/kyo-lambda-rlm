@@ -11,7 +11,8 @@ import kyo.lambda.*
   *
   * The model's context window is capped (default 20K tokens, override with `RLM_WINDOW`) so that a ~100K-character document actually
   * recurses: τ = (window − 8192) × 3 chars. Document size is `RLM_LINES` lines (default 1200, ~100K chars); `RLM_QUESTION` overrides the
-  * query; `RLM_DEBUG=1` first prints each quarter's leaf result.
+  * query; `RLM_DEBUG=1` first prints each quarter's leaf result; `RLM_DECIDER` (inherit | completion | jev | jev-preview) picks the model
+  * for task detection.
   */
 object Demo extends KyoApp:
 
@@ -33,6 +34,9 @@ object Demo extends KyoApp:
     end document
 
     private val question = sys.env.getOrElse("RLM_QUESTION", "What is the vault access code mentioned in this log?")
+
+    private val decisions: DecisionModel =
+        DecisionModel.parse(sys.env.getOrElse("RLM_DECIDER", "")).fold(err => throw IllegalArgumentException(err), identity)
 
     private val baseConfig: Config =
         if sys.env.contains("ANTHROPIC_API_KEY") then Config.Anthropic.haiku_4_5 else Config.ClaudeCode.haiku
@@ -69,10 +73,11 @@ object Demo extends KyoApp:
                 s"plan (if Search): k=${plan.k} τ=${plan.tau} depth=${plan.depth} compose=${plan.compose} leaves=${plan.totalCalls - 1}"
             )
             _      <- if sys.env.contains("RLM_DEBUG") then debugLeaves else Kyo.unit
-            task   <- LLM.run(config)(LambdaRLM.detect(document, question))
+            _      <- Console.printLine(s"decisions: ${DecisionModel.describe(DecisionModel.configure(decisions)(config))}")
+            task   <- LLM.run(config)(LambdaRLM.detect(document, question, decisions))
             _      <- Console.printLine(s"detected task: $task")
             start  <- Clock.nowMonotonic
-            answer <- LLM.run(config)(LambdaRLM.run[String](document, question))
+            answer <- LLM.run(config)(LambdaRLM.run[String](document, question, decisions))
             end    <- Clock.nowMonotonic
             _      <- Console.printLine(s"answer: ${answer.trim}")
             _      <- Console.printLine(s"elapsed: ${(end.toMillis - start.toMillis) / 1000.0}s")

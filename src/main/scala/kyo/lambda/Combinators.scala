@@ -1,6 +1,7 @@
 package kyo.lambda
 
 import kyo.*
+import kyo.schema.doc
 
 // =============================================================================
 // Layer 1: Symbolic Combinators — pure, no AI effect, pre-verified
@@ -36,9 +37,18 @@ object LongPrompt:
 end LongPrompt
 
 /** Task types from the paper's taxonomy (Table 1, Panel B). `derives Schema` lets the Decider choose among the cases.
+  *
+  * Each `@doc` is the option's description in task detection, sent to the deciding model with the case name. They are the detection
+  * criteria: edit them together with [[LambdaRLM.detectionQuestion]], and re-check them against Jev with `scripts/jev_detection_probe.py`
+  * when you do.
   */
 enum TaskType derives Schema, CanEqual:
-    case Search, Classify, Aggregate, Pairwise, Summarise, MultiHop
+    @doc("The request asks for one specific fact, value or passage that appears somewhere in the document.") case Search
+    @doc("The request asks for a label on each item in the document, item by item.") case Classify
+    @doc("The request asks for a count, total or list gathered from across the whole document.") case Aggregate
+    @doc("The request asks about relationships between pairs of items in the document, such as matches or conflicts.") case Pairwise
+    @doc("The request asks for a summary or overview of the document's content as a whole.") case Summarise
+    @doc("The request needs several facts from the document combined in a chain, where one fact leads to the next.") case MultiHop
 end TaskType
 
 /** How partial results are combined at each recursion level. Symbolic ops (all except Synth) have C_⊕ = 0 per Theorem 2.
