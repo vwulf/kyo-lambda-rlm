@@ -12,7 +12,7 @@ import kyo.lambda.*
   * The model's context window is capped (default 20K tokens, override with `RLM_WINDOW`) so that a ~100K-character document actually
   * recurses: τ = (window − 8192) × 3 chars. Document size is `RLM_LINES` lines (default 1200, ~100K chars); `RLM_QUESTION` overrides the
   * query; `RLM_DEBUG=1` first prints each quarter's leaf result; `RLM_DECIDER` (inherit | completion | jev | jev-preview) picks the model
-  * for task detection.
+  * for task detection; `RLM_PROVIDER=liquid` runs on a local Liquid AI LFM2.5 model (start it with `scripts/liquid.sh serve`).
   */
 object Demo extends KyoApp:
 
@@ -38,8 +38,18 @@ object Demo extends KyoApp:
     private val decisions: DecisionModel =
         DecisionModel.parse(sys.env.getOrElse("RLM_DECIDER", "")).fold(err => throw IllegalArgumentException(err), identity)
 
+    /** RLM_PROVIDER: `liquid` (local LFM2 via scripts/liquid.sh, model from LIQUID_MODEL), `anthropic`, `claude-code`; unset picks
+      * Anthropic when ANTHROPIC_API_KEY is set, else Claude Code.
+      */
     private val baseConfig: Config =
-        if sys.env.contains("ANTHROPIC_API_KEY") then Config.Anthropic.haiku_4_5 else Config.ClaudeCode.haiku
+        sys.env.getOrElse("RLM_PROVIDER", "").trim.toLowerCase match
+            case "liquid" =>
+                val name = sys.env.getOrElse("LIQUID_MODEL", "lfm2.5-1.2b")
+                Liquid.byName(name).getOrElse(throw IllegalArgumentException(s"unknown LIQUID_MODEL '$name'"))
+            case "anthropic"   => Config.Anthropic.haiku_4_5
+            case "claude-code" => Config.ClaudeCode.haiku
+            case ""            => if sys.env.contains("ANTHROPIC_API_KEY") then Config.Anthropic.haiku_4_5 else Config.ClaudeCode.haiku
+            case other         => throw IllegalArgumentException(s"unknown RLM_PROVIDER '$other' (expected liquid, anthropic, claude-code)")
 
     private val config: Config =
         baseConfig.model(
