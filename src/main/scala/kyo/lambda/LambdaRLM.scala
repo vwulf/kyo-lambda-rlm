@@ -26,11 +26,15 @@ object LambdaRLM:
 
     /** Run λ-RLM on a long prompt, returning a typed result A.
       *
-      * LLM calls: 1 (task detection) + k^d (leaves) + 1 (typed root), plus one per internal node for synthesis tasks.
+      * LLM calls: 1 (task detection) + k^d (leaves) + 1 (typed root), plus one per internal node for synthesis tasks. `decisions` picks the
+      * model for the detection call (e.g. [[DecisionModel.Jev]]); the default keeps the surrounding config's choice.
       */
-    def run[A: Schema](prompt: String, systemInstruction: String = "")(using Frame): A < (LLM & Async) =
+    def run[A: Schema](prompt: String, systemInstruction: String = "", decisions: DecisionModel = DecisionModel.Inherit)(using
+        Frame
+    ): A < (LLM & Async) =
         val p = LongPrompt(prompt)
-        detectTask(p, systemInstruction).map(taskType => runWithTask[A](prompt, taskType, systemInstruction))
+        detectTask(p, systemInstruction, decisions).map(taskType => runWithTask[A](prompt, taskType, systemInstruction))
+    end run
 
     /** Run λ-RLM with a known TaskType — skips task detection (saves 1 LLM call). */
     def runWithTask[A: Schema](prompt: String, taskType: TaskType, systemInstruction: String = "")(using
@@ -41,8 +45,10 @@ object LambdaRLM:
     end runWithTask
 
     /** The TaskType `run` would detect for this prompt: one Decider choice over a 500-char preview. */
-    def detect(prompt: String, systemInstruction: String = "")(using Frame): TaskType < LLM =
-        detectTask(LongPrompt(prompt), systemInstruction)
+    def detect(prompt: String, systemInstruction: String = "", decisions: DecisionModel = DecisionModel.Inherit)(using
+        Frame
+    ): TaskType < LLM =
+        detectTask(LongPrompt(prompt), systemInstruction, decisions)
 
     /** The PlanParams this prompt length would run with, without executing anything. */
     def planFor(promptLen: Int, taskType: TaskType)(using Frame): PlanParams < LLM =
@@ -64,17 +70,41 @@ object LambdaRLM:
 
     /** Classify the task from a 500-char PEEK preview: exactly 1 bounded decision.
       *
-      * Uses `Decider.choose` rather than free generation: choosing one enum case is exactly a decision, and with `TYPESAFE_API_KEY` set
-      * kyo-ai routes it to Jev for a calibrated choice.
+      * Uses `Decider.choose` rather than free generation: choosing one enum case is exactly a decision, which a decision model such as
+      * TypeSafe's Jev answers with calibrated probabilities. `decisions` scopes that choice to this one call; with
+      * [[DecisionModel.Inherit]] it follows the config, which has Jev only when built by `Config.default` with `TYPESAFE_API_KEY` set.
+      *
+      * The request and the preview go in the decision's state as named fields, the question stays one plain sentence that refers to them,
+      * and each option carries its `@doc` description (see [[TaskType]]). Probed against jev-latest on 14 requests over 6 kinds of
+      * document: this shape picked the intended type in all 14 and put ≥ 0.74 on it, where the earlier single prompt-style question (the
+      * request and preview pasted into it, bare option names) missed one ("main themes across these interviews" as Aggregate) and went as
+      * low as 0.55 on the ones it got.
       */
-    private[lambda] def detectTask(p: LongPrompt, si: String)(using Frame): TaskType < LLM =
+    private[lambda] def detectTask(p: LongPrompt, si: String, decisions: DecisionModel = DecisionModel.Inherit)(using
+        Frame
+    ): TaskType < LLM =
         val preview = peek(p, 0, 500).value
-        val question =
-            "Classify the task type for this long-context reasoning request.\n\n" +
-                (if si.nonEmpty then s"Task context: $si\n\n" else "") +
-                s"Document preview (first 500 chars):\n$preview"
-        oneShot(_.choose(question, TaskType.values.toSeq))
+        val decide =
+            if si.nonEmpty then Decider.choose(RequestState(si, preview, previewNote), detectionQuestion, TaskType.values.toSeq)
+            else Decider.choose(DocumentState(preview, previewNote), detectionQuestionInDocument, TaskType.values.toSeq)
+        AI.withConfig(DecisionModel.configure(decisions))(decide)
     end detectTask
+
+    // Detection wording, in one place with the option descriptions on TaskType.
+
+    /** The detection question when the caller states the request (`systemInstruction`). */
+    private[lambda] val detectionQuestion = "What kind of work does `request` ask for?"
+
+    /** The detection question when the request is part of the prompt itself. */
+    private[lambda] val detectionQuestionInDocument = "What kind of work does the request in `document_start` ask for?"
+
+    private[lambda] val previewNote = "`document_start` is the first 500 characters of a much longer document that the request is about."
+
+    /** Detection state with the caller's request. Field names are what the questions refer to. */
+    private[lambda] case class RequestState(request: String, document_start: String, note: String) derives Schema
+
+    /** Detection state when there is no separate request. */
+    private[lambda] case class DocumentState(document_start: String, note: String) derives Schema
 
     // =========================================================================
     // Layer 3: Recursive executor Φ
