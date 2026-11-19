@@ -39,7 +39,8 @@ end LongPrompt
 /** Task types from the paper's taxonomy (Table 1, Panel B). `derives Schema` lets the Decider choose among the cases.
   *
   * Each `@doc` is the option's description in task detection, sent to the deciding model with the case name. They are the detection
-  * criteria: edit them together with [[LambdaRLM.detectionQuestion]], and re-check them against Jev with `scripts/jev_detection_probe.py` when you do.
+  * criteria: edit them together with [[LambdaRLM.detectionQuestion]], and re-check them against Jev with `scripts/jev_detection_probe.py`
+  * when you do.
   */
 enum TaskType derives Schema, CanEqual:
     @doc("The request asks for one specific fact, value or passage that appears somewhere in the document.") case Search
