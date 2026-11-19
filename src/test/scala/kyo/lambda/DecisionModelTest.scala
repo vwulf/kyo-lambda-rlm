@@ -62,4 +62,20 @@ class DecisionModelTest extends AnyFreeSpec with Matchers:
         }
     }
 
+    "task detection wording" - {
+
+        "every TaskType option carries a description for the decider" in {
+            val docs = kyo.Decider.internal.docsOf[TaskType]
+            TaskType.values.foreach(t => docs.get(t.toString).isDefined shouldBe true)
+        }
+
+        "the questions refer only to fields the state has" in {
+            val withRequest        = kyo.Json.encode(LambdaRLM.RequestState("q", "doc", LambdaRLM.previewNote))
+            val docOnly            = kyo.Json.encode(LambdaRLM.DocumentState("doc", LambdaRLM.previewNote))
+            def refs(text: String) = "`([a-z_]+)`".r.findAllMatchIn(text).map(_.group(1)).toSet
+            refs(LambdaRLM.detectionQuestion + LambdaRLM.previewNote).foreach(f => withRequest should include(s"\"$f\""))
+            refs(LambdaRLM.detectionQuestionInDocument + LambdaRLM.previewNote).foreach(f => docOnly should include(s"\"$f\""))
+        }
+    }
+
 end DecisionModelTest
