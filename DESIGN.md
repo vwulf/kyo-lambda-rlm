@@ -314,13 +314,20 @@ The fork-era items (missing `phiStr`/`subM`, `Kyo.collect` misuse, `results.head
 10. **Spivak, David** — *Polynomial Functors* (2021). For dynamical systems / coalgebraic memory.
 
 11. **Plotkin & Pretnar** — *Handling Algebraic Effects* (LMCS 2013). arXiv:1312.1399.  
-    Effect handlers as homomorphisms out of free models; the semantics behind `ArrowEffect.handle`.
+    Effect handlers as homomorphisms out of free models; the semantics behind `ArrowEffect.handle`.  
+    Breakdown: https://vwulf.github.io/ettuge/Deep-Dives/textbooks/plotkin-pretnar-handling-algebraic-effects
 
 12. **Leijen, Daan** — *Koka: Programming with Row-polymorphic Effect Types* (MSFP 2014). arXiv:1406.2061.  
-    Row-typed effect inference; Kyo's `S` plays the role of Koka's effect row, with intersection instead of row extension.
+    Row-typed effect inference; Kyo's `S` plays the role of Koka's effect row, with intersection instead of row extension.  
+    Breakdown: https://vwulf.github.io/ettuge/Deep-Dives/textbooks/leijen-koka-row-polymorphic-effects
 
-13. **Leijen, Daan** — *Type Directed Compilation of Row-Typed Algebraic Effects* (POPL 2017).  
-    Handlers compiled via a free-monad/CPS encoding — the same shape as Kyo's suspend/continue kernel.
+13. **Leijen, Daan** — *Type Directed Compilation of Row-Typed Algebraic Effects* (POPL 2017); extended as *Algebraic Effects for Functional Programming*, MSR-TR-2016-29.  
+    User-defined handlers with row types, tail-resumption optimisation, and a selective CPS translation: the same shape as Kyo's suspend/continue kernel.  
+    Breakdown: https://vwulf.github.io/ettuge/Deep-Dives/textbooks/leijen-type-directed-compilation-row-typed-effects
+
+14. **Leijen, Daan** — *Structured Asynchrony with Algebraic Effects*, MSR-TR-2017-21 (2017).  
+    async/await, interleaving, cancellation and promises as handlers; the counterpart of Kyo's `Async`/`Abort`/`Scope` used by `Async.foreach` in the λ-RLM executor.  
+    Breakdown: https://vwulf.github.io/ettuge/Deep-Dives/textbooks/leijen-structured-asynchrony-algebraic-effects
 
 ### Code
 
@@ -333,5 +340,6 @@ The fork-era items (missing `phiStr`/`subM`, `Kyo.collect` misuse, `results.head
 ### Background (Kyo effect system)
 
 - **Kyo documentation**: https://getkyo.io  
+- **Kyo docs as a book** (reading order + section links into getkyo.io, v1.0.0-RC7): https://vwulf.github.io/ettuge/Deep-Dives/textbooks/kyo-book — see the kyo-kernel chapter for `ArrowEffect`/`ContextEffect` and handlers, and kyo-ai for `LLM`/`AI`/`Agent`  
 - Relevant effect primitives: `LLM`, `AI.initWith`, `Async.foreach`, `Decider` (`choose`), `derives Schema`
 - Release notes: https://github.com/getkyo/kyo/releases/tag/v1.0.0-RC7
