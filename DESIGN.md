@@ -242,7 +242,12 @@ Layer 3: λ-RLM control structure
          → PROVEN: termination (Theorem 1), cost (Theorem 2), accuracy (Theorem 3)
 
 Layer 2: kyo-ai LLM effect
-         → ArrowEffect over per-instance conversation state; AI values name conversations
+         → Algebraic effect + deep handler (Kyo's `ArrowEffect` primitive: an operation
+           I[A] ⇝ O[A] suspended with its continuation; not a Hughes `Arrow`)
+         → Effect row S as a Scala 3 intersection type in `A < S`; handlers discharge
+           effects from S (Leijen-style row typing, Plotkin–Pretnar handlers)
+         → Programs `A => B < S` are Kleisli arrows of the effect-indexed monad `_ < S`
+         → Per-instance conversation state lives in the handler; AI values name conversations
          → Skills as natural transformations between functor categories
          → fresh instances / AI.forget / AI.fresh give isolation (coherence conditions)
 
@@ -307,6 +312,15 @@ The fork-era items (missing `phiStr`/`subM`, `Kyo.collect` misuse, `results.head
 9. **Joyal, Street, Verity** — *Traced Monoidal Categories* (1996). For the feedback loop / memory structure.
 
 10. **Spivak, David** — *Polynomial Functors* (2021). For dynamical systems / coalgebraic memory.
+
+11. **Plotkin & Pretnar** — *Handling Algebraic Effects* (LMCS 2013). arXiv:1312.1399.  
+    Effect handlers as homomorphisms out of free models; the semantics behind `ArrowEffect.handle`.
+
+12. **Leijen, Daan** — *Koka: Programming with Row-polymorphic Effect Types* (MSFP 2014). arXiv:1406.2061.  
+    Row-typed effect inference; Kyo's `S` plays the role of Koka's effect row, with intersection instead of row extension.
+
+13. **Leijen, Daan** — *Type Directed Compilation of Row-Typed Algebraic Effects* (POPL 2017).  
+    Handlers compiled via a free-monad/CPS encoding — the same shape as Kyo's suspend/continue kernel.
 
 ### Code
 
