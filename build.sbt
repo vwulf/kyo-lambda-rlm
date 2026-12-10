@@ -8,6 +8,8 @@ val scalaTestVersion = "3.2.19"
 ThisBuild / scalaVersion := "3.9.0"
 ThisBuild / organization := "io.github.vwulf"
 ThisBuild / version      := "0.1.0-SNAPSHOT"
+ThisBuild / licenses     := List("Apache-2.0" -> url("https://www.apache.org/licenses/LICENSE-2.0"))
+ThisBuild / homepage     := Some(url("https://github.com/vwulf/kyo-lambda-rlm"))
 
 lazy val root = project
     .in(file("."))
