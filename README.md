@@ -53,3 +53,7 @@ src/test/scala/kyo/lambda/                    combinator, theorem, decision-mode
 scripts/                                      Liquid model server, Jev detection probe
 DESIGN.md                                     design document
 ```
+
+## License
+
+Apache License 2.0; see [LICENSE](LICENSE). Kyo itself is also Apache-2.0.
